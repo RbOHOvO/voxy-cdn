@@ -1,0 +1,317 @@
+name: Release
+
+# V-1/P1 (docs/planning/version-port-isolation-plan.md): this workflow body is
+# BRANCH-INVARIANT — every per-line value (MC tokens, game-version lists, loaders,
+# the NeoForge display name, make_latest, Java version, the tag-suffix guard token)
+# comes from .github/line.env. A support line edits line.env only; keep-ours merge
+# resolution for this file is retired.
+
+on:
+  push:
+    # Deliberately the broad v* glob ON EVERY LINE: GitHub's filter-pattern language
+    # treats '+' as a quantifier, so any pattern containing '*+' (e.g. '!v*+mc*') is
+    # INVALID and turns every push into a phantom failed run — worse, a real tag push
+    # would trigger NOTHING. And on: is evaluated before any context exists, so the
+    # scoping cannot be data-driven. The wrong-line protection lives in the guard step
+    # below instead (suffix equality against line.env), where '+' is literal shell text.
+    # Consequence, accepted (V-1 review): a wrong-line tag yields a RED GUARDED RUN
+    # instead of silence — strictly louder, publishes nothing.
+    tags: ['v*']
+  # The rehearsal lever (V-1/P1 review MAJOR: an irreversible-publish pipeline has no
+  # throwaway-tag test path — CLAUDE.md forbids smoke tags). A dispatch run exercises
+  # every resolved value end-to-end (line load, guard skip, builds, release gate) but
+  # NEVER publishes: the publish steps are push-event-gated, and a dispatch asking for
+  # dry_run=false is refused loudly rather than honored.
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Rehearse the pipeline without publishing (dispatch can never real-publish; false fails loudly)'
+        type: boolean
+        default: true
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Line identity first: everything below reads these values. Comments/blank lines
+      # filtered ($GITHUB_ENV is a strict KEY=VALUE format).
+      - name: Load line identity
+        run: grep -vE '^\s*(#|$)' .github/line.env >> "$GITHUB_ENV"
+
+      # A wrong-line tag (v0.8.0+mc26.1 pushed onto main, or a bare v0.8.0 pushed onto a
+      # support branch) must not publish: it would ship this line's jars under another
+      # line's name. Guard = suffix equality with line.env. This is deliberately the
+      # FIRST step after checkout+load (V-1 re-pin: a data-driven guard cannot precede
+      # checkout; checkout and the env load publish nothing, and every build, gate, and
+      # publish step still sits behind the guard).
+      - name: Refuse wrong-line tags
+        if: github.ref_type == 'tag'
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          BASE="${TAG%%+*}"
+          SUFFIX="${TAG#"$BASE"}"
+          if [ "${SUFFIX}" != "${LINE_TAG_SUFFIX}" ]; then
+            echo "::error::tag ${TAG} carries line suffix '${SUFFIX}' but this branch's line.env declares '${LINE_TAG_SUFFIX}' — wrong-line tag, refusing"
+            exit 1
+          fi
+
+      - name: Refuse non-dry dispatch
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == false
+        run: |
+          echo "::error::workflow_dispatch cannot real-publish (no tag, no notes, no version) — push an annotated tag instead"
+          exit 1
+
+      # The support lines' shape adopted mainline-wide (V-1): strip 'v' and any '+mc…'
+      # suffix so every later step speaks MOD_VERSION. On main the suffix strip is a
+      # provable no-op; on a dispatch rehearsal there is no tag to derive from.
+      - name: Derive mod version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            V="${GITHUB_REF_NAME#v}"
+            MV="${V%%+*}"
+            # Round-3 review: any v-prefixed non-release tag (vsmoke) used to derive
+            # a garbage MOD_VERSION and publish under it. Releases start with a digit.
+            case "$MV" in
+              [0-9]*) ;;
+              *) echo "::error::tag '${GITHUB_REF_NAME}' does not derive a numeric mod version ('$MV') — refusing to publish"; exit 1 ;;
+            esac
+            echo "MOD_VERSION=$MV" >> "$GITHUB_ENV"
+            # A hyphenated version is a prerelease (docs/decisions/0002): a GitHub prerelease,
+            # never Latest and not featured. One rule for its forms, shared with the
+            # previous-tag lookup below and tools/release: -alpha.N, -beta.N or -rc.N. Any other
+            # hyphenated tag is refused (it would publish as a prerelease and later be taken
+            # for the previous stable tag).
+            case "$MV" in
+              *-alpha.[0-9]*) { echo "RELEASE_CHANNEL=alpha"; echo "PRERELEASE=true"; echo "MAKE_LATEST=false"; echo "FEATURED=false"; } >> "$GITHUB_ENV" ;;
+              *-beta.[0-9]*|*-rc.[0-9]*) { echo "RELEASE_CHANNEL=beta"; echo "PRERELEASE=true"; echo "MAKE_LATEST=false"; echo "FEATURED=false"; } >> "$GITHUB_ENV" ;;
+              *-*) echo "::error::tag '${GITHUB_REF_NAME}' has an unknown prerelease form (use -alpha.N, -beta.N or -rc.N) — refusing to publish"; exit 1 ;;
+              *)   { echo "RELEASE_CHANNEL=release"; echo "PRERELEASE=false"; echo "MAKE_LATEST=${LINE_MAKE_LATEST}"; echo "FEATURED=true"; } >> "$GITHUB_ENV" ;;
+            esac
+          else
+            echo "MOD_VERSION=0.0.0-dryrun" >> "$GITHUB_ENV"
+            { echo "RELEASE_CHANNEL=release"; echo "PRERELEASE=false"; echo "MAKE_LATEST=false"; echo "FEATURED=false"; } >> "$GITHUB_ENV"
+          fi
+
+      # line.env values are single-line; mc-publish wants newline lists. Space-separated
+      # data expands here via the $GITHUB_ENV heredoc form.
+      - name: Expand line lists
+        run: |
+          expand() {
+            {
+              echo "$1<<LINE_LIST_EOF"
+              tr ' ' '\n' <<< "$2"
+              echo "LINE_LIST_EOF"
+            } >> "$GITHUB_ENV"
+          }
+          expand GV_FABRIC "${LINE_GAME_VERSIONS_FABRIC}"
+          expand GV_PAPER "${LINE_GAME_VERSIONS_PAPER}"
+          expand GV_NEOFORGE "${LINE_GAME_VERSIONS_NEOFORGE}"
+          expand GV_SPONGE "${LINE_GAME_VERSIONS_SPONGE}"
+          expand PAPER_LOADERS "${LINE_PAPER_LOADERS}"
+          # Release-asset list is line data: NeoForge ships only where
+          # LINE_SHIP_NEOFORGE=true (v0.11.0 scope, user decision 2026-08-15).
+          {
+            echo "RELEASE_FILES<<LINE_LIST_EOF"
+            echo "fabric/build/libs/lod-server-support-fabric-*.jar"
+            echo "paper/build/libs/lod-server-support-paper-*.jar"
+            if [ "${LINE_SHIP_NEOFORGE}" = "true" ]; then
+              echo "neoforge/build/libs/lod-server-support-neoforge-*.jar"
+            fi
+            # Sponge (sponge-support-plan.md §0.3): the same per-line gate shape.
+            if [ "${LINE_SHIP_SPONGE}" = "true" ]; then
+              echo "sponge/build/libs/lod-server-support-sponge-*.jar"
+            fi
+            echo "LINE_LIST_EOF"
+          } >> "$GITHUB_ENV"
+
+      - name: Extract release notes from tag
+        if: github.ref_type == 'tag'
+        id: release_notes
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+
+          # actions/checkout leaves a LIGHTWEIGHT tag on tag-triggered runs, which drops the
+          # annotated tag's message (our release notes) and makes objecttype read 'commit'. Re-fetch
+          # the real annotated object so the notes below are used instead of the commit-subject
+          # fallback. Non-fatal (|| true): a fetch hiccup degrades to the fallback, never blocks publish.
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
+
+          # Annotated tags have objecttype 'tag'; lightweight have 'commit'
+          TAG_TYPE=$(git for-each-ref --format='%(objecttype)' "refs/tags/${TAG}")
+          if [ "$TAG_TYPE" = "tag" ]; then
+            NOTES=$(git for-each-ref --format='%(contents)' "refs/tags/${TAG}")
+          else
+            NOTES=""
+          fi
+
+          # Fallback for lightweight tags: commit subjects as bullet list. PREV_TAG is the
+          # previous STABLE tag (prerelease tags are skipped, so a release and each of its
+          # betas compare against the last stable release), scoped
+          # to THIS line: same-suffix tags only (main: no '+mc'; a support line: only its own
+          # suffix) — version-sort would otherwise slot other lines' tags adjacent to this
+          # line's and span the notes/compare across release lines.
+          if [ -z "$NOTES" ]; then
+            PREV_TAG=$(git tag -l "v*${LINE_TAG_SUFFIX}" --sort=-v:refname | if [ -z "${LINE_TAG_SUFFIX}" ]; then grep -v '+mc'; else cat; fi | grep -vE -- '-(alpha|beta|rc)[.0-9]' | grep -v "^${TAG}$" | head -1 || true)
+            if [ -n "$PREV_TAG" ]; then
+              NOTES=$(git log --format="- %s" "${PREV_TAG}..${TAG}")
+            else
+              NOTES=$(git log --format="- %s" "${TAG}")
+            fi
+          fi
+
+          # Append compare link (same line scoping as above)
+          # `|| true`: under `set -euo pipefail`, grep exits 1 (aborting the step) when the
+          # pushed tag is the only tag on this line — i.e. the first-ever release. Tolerate it.
+          PREV_TAG=$(git tag -l "v*${LINE_TAG_SUFFIX}" --sort=-v:refname | if [ -z "${LINE_TAG_SUFFIX}" ]; then grep -v '+mc'; else cat; fi | grep -vE -- '-(alpha|beta|rc)[.0-9]' | grep -v "^${TAG}$" | head -1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            COMPARE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+          else
+            COMPARE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commits/${TAG}"
+          fi
+          NOTES=$(printf '%s\n\n**Full Changelog**: %s' "$NOTES" "$COMPARE")
+
+          {
+            echo "notes<<RELEASE_NOTES_EOF"
+            echo "$NOTES"
+            echo "RELEASE_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.LINE_JAVA_VERSION }}
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Fabric
+        run: ./gradlew :fabric:build -Pmod_version=${MOD_VERSION}
+
+      # :paper:test gates the publish — :paper:shadowJar alone has no test dependency,
+      # and this pipeline ships the Paper jar to three loaders irreversibly.
+      - name: Build Paper + Tier 1 tests
+        run: ./gradlew :paper:test :paper:shadowJar -Pmod_version=${MOD_VERSION}
+
+      # Stage N (best-effort tier): :neoforge:build = xplat compile under MDG (the
+      # twin-contract enforcement) + the contract suite + shadowJar + the VSS repackage.
+      # Gated on LINE_SHIP_NEOFORGE (v0.11.0 scope): a line that does not ship the
+      # family does not build it in the RELEASE pipeline — build.yml still builds it
+      # on every commit, so the port stays maintained.
+      - name: Build NeoForge + contract tests
+        if: env.LINE_SHIP_NEOFORGE == 'true'
+        run: ./gradlew :neoforge:build -Pmod_version=${MOD_VERSION}
+
+      # Sponge (best-effort + experimental tier, sponge-support-plan.md §2.2): the
+      # SpongeVanilla plugin module + its contract suite + the VSS repackage. Gated on
+      # LINE_SHIP_SPONGE like NeoForge; build.yml builds and boot-smokes it on every
+      # commit regardless, so the port stays maintained.
+      - name: Build Sponge + contract tests
+        if: env.LINE_SHIP_SPONGE == 'true'
+        run: ./gradlew :sponge:build -Pmod_version=${MOD_VERSION}
+
+      # Gate the tag-versioned artifacts that actually ship (build.yml gates only the default-version
+      # CI build). GitHub Actions exports CI=true, so the build steps above produced CI-named jars
+      # that release_check's RELEASE_GLOBS match. Runs after the builds, before the irreversible publish.
+      - name: Release-jar safety gate
+        run: python3 scripts/release_check.py --version "${MOD_VERSION}"
+
+      - uses: softprops/action-gh-release@v2
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          body: ${{ steps.release_notes.outputs.notes }}
+          # Without this, a glob matching nothing publishes an empty release silently;
+          # failing here also stops the Modrinth steps from running against missing jars.
+          fail_on_unmatched_files: true
+          # Data-driven (V-1): true on main (the Latest badge), false on support lines, and
+          # always false for a prerelease (MAKE_LATEST is derived beside MOD_VERSION).
+          make_latest: ${{ env.MAKE_LATEST }}
+          prerelease: ${{ env.PRERELEASE }}
+          # The LSS trio only. VSS publishing is disabled as of v0.8.0 (the vssJar tasks
+          # still BUILD the branded byte-copies and release_check still gates the pair —
+          # only distribution is off, matching the support branches).
+          # Composed in the line.env step: fabric+paper always, neoforge only on
+          # LINE_SHIP_NEOFORGE=true lines (fail_on_unmatched_files makes a static
+          # neoforge glob a hard failure on lines that skip its build).
+          files: ${{ env.RELEASE_FILES }}
+
+      - name: Upload Fabric to Modrinth
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: Kir-Antipov/mc-publish@v3.3
+        with:
+          modrinth-id: lKiXKLvv
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+          modrinth-featured: ${{ env.FEATURED }}
+          files: fabric/build/libs/lod-server-support-fabric-*.jar
+          name: v${{ env.MOD_VERSION }} - Fabric (MC ${{ env.LINE_MC_FABRIC }})
+          version: v${{ env.MOD_VERSION }}+fabric+mc${{ env.LINE_MC_FABRIC }}
+          version-type: ${{ env.RELEASE_CHANNEL }}
+          loaders: fabric
+          game-versions: ${{ env.GV_FABRIC }}
+          changelog: ${{ steps.release_notes.outputs.notes }}
+
+      - name: Upload Paper to Modrinth
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: Kir-Antipov/mc-publish@v3.3
+        with:
+          modrinth-id: lKiXKLvv
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+          modrinth-featured: ${{ env.FEATURED }}
+          files: paper/build/libs/lod-server-support-paper-*.jar
+          name: v${{ env.MOD_VERSION }} - Paper/Purpur (MC ${{ env.LINE_MC_PAPER }})
+          version: v${{ env.MOD_VERSION }}+paper+mc${{ env.LINE_MC_PAPER }}
+          version-type: ${{ env.RELEASE_CHANNEL }}
+          # The loader list is per-line data (Folia's presence has flipped per line —
+          # re-added for v0.9.0 on 26.2 once Folia published 26.2-1 and the four
+          # SOAK_PLATFORM=folia scenarios passed; Folia remains EXPERIMENTAL, a
+          # release-notes caveat, not a reason to withhold a loadable jar).
+          loaders: ${{ env.PAPER_LOADERS }}
+          game-versions: ${{ env.GV_PAPER }}
+          changelog: ${{ steps.release_notes.outputs.notes }}
+
+      # The version NAME carries each line's caveat prose (data-driven; on 26.2:
+      # "server-side" — no community Voxy build exists, the client half ships
+      # compiled-and-inert, and search results never render release notes). Kept under
+      # labrinth's 64-char cap — the contract test computes the RESOLVED length (N-4
+      # review MAJOR: an over-cap name 400s MID-PUBLISH). This step runs LAST so a
+      # best-effort-tier failure strands only the best-effort artifact, never
+      # Fabric/Paper (the full tier).
+      - name: Upload NeoForge to Modrinth
+        if: github.event_name == 'push' && github.ref_type == 'tag' && env.LINE_SHIP_NEOFORGE == 'true'
+        uses: Kir-Antipov/mc-publish@v3.3
+        with:
+          modrinth-id: lKiXKLvv
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+          modrinth-featured: ${{ env.FEATURED }}
+          files: neoforge/build/libs/lod-server-support-neoforge-*.jar
+          name: v${{ env.MOD_VERSION }} - ${{ env.LINE_NEOFORGE_NAME }}
+          version: v${{ env.MOD_VERSION }}+neoforge+mc${{ env.LINE_MC_NEOFORGE }}
+          version-type: ${{ env.RELEASE_CHANNEL }}
+          loaders: neoforge
+          game-versions: ${{ env.GV_NEOFORGE }}
+          changelog: ${{ steps.release_notes.outputs.notes }}
+
+      # Sponge runs LAST (after NeoForge), for the same reason: a best-effort-tier failure
+      # strands only the Sponge artifact, never Fabric/Paper/NeoForge. Recovery for a
+      # stranded or later-flipped Sponge publish is a hand upload of the jar already
+      # attached to the GitHub release (CLAUDE.md "Release Pitfalls") — never a re-run.
+      # Not featured: the platform is experimental (the name says so).
+      - name: Upload Sponge to Modrinth
+        if: github.event_name == 'push' && github.ref_type == 'tag' && env.LINE_SHIP_SPONGE == 'true'
+        uses: Kir-Antipov/mc-publish@v3.3
+        with:
+          modrinth-id: lKiXKLvv
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+          modrinth-featured: false
+          files: sponge/build/libs/lod-server-support-sponge-*.jar
+          name: v${{ env.MOD_VERSION }} - ${{ env.LINE_SPONGE_NAME }}
+          version: v${{ env.MOD_VERSION }}+sponge+mc${{ env.LINE_MC_SPONGE }}
+          version-type: ${{ env.RELEASE_CHANNEL }}
+          loaders: sponge
+          game-versions: ${{ env.GV_SPONGE }}
+          changelog: ${{ steps.release_notes.outputs.notes }}

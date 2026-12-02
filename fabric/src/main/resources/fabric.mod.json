@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "lss",
+  "version": "${version}",
+  "name": "LOD Server Support",
+  "description": "Voxy multiplayer support (unofficial). Enables players with Voxy to see fully rendered terrain out to hundreds of chunks on multiplayer servers without needing to explore the world first.",
+  "authors": [
+    "VoX",
+    "RbOHOvO"
+  ],
+  "contact": {
+    "sources": "https://github.com/RbOHOvO/voxy-cdn"
+  },
+  "license": "MIT",
+  "icon": "assets/lss/icon.png",
+  "accessWidener": "lss.accesswidener",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.vox.lss.LSSMod"
+    ],
+    "client": [
+      "dev.vox.lss.LSSClient"
+    ],
+    "sodium:config_api_user": [
+      "dev.vox.lss.config.LSSConfigMenu"
+    ],
+    "modmenu": [
+      "dev.vox.lss.config.LSSModMenuIntegration"
+    ]
+  },
+  "mixins": [
+    "lss.mixins.json",
+    "lss-trace.mixins.json",
+    "lss-sodium-legacy.mixins.json"
+  ],
+  "depends": {
+    "minecraft": "${minecraft_dependency}",
+    "fabricloader": ">=0.18.4",
+    "fabric-api": "${fabric_api_dependency}"
+  },
+  "suggests": {
+    "sodium": "*",
+    "modmenu": "*",
+    "xaeroworldmap": "*",
+    "journeymap": "*"
+  }
+}

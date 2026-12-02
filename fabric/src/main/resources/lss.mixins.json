@@ -1,0 +1,28 @@
+{
+  "required": true,
+  "package": "dev.vox.lss.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "mixins": [
+    "AccessorServerChunkCache",
+    "AccessorSimpleRegionStorage",
+    "AccessorIOWorker",
+    "AccessorRegionFileStorage",
+    "AccessorRegionFile",
+    "AccessorConnection",
+    "AccessorServerCommonPacketListener",
+    "ChunkSaveDataHook"
+  ],
+  "client": [
+    "IntegratedServerLanHook",
+    "ClientDisconnectHook",
+    "AccessorClientPacketListener",
+    "AccessorScreenWidgets",
+    "AccessorLivingEntity",
+    "AccessorBiomeManager",
+    "SodiumDraftHook",
+    "FarPlaneHook"
+  ]
+}

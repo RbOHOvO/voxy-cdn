@@ -1,0 +1,41 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+issueTrackerURL="https://github.com/RbOHOvO/voxy-cdn/issues"
+
+[[mods]]
+modId="lss"
+version="${mod_version}"
+displayName="LOD Server Support"
+authors="VoX, RbOHOvO"
+logoFile="assets/lss/icon.png"
+description='''Voxy multiplayer support (unofficial). Enables players with Voxy to see fully rendered terrain out to hundreds of chunks on multiplayer servers without needing to explore the world first. Server-side works with any LSS/VSS client; the client half needs a community Voxy build for NeoForge.'''
+
+[[mixins]]
+config="lss.neoforge.mixins.json"
+
+[[mixins]]
+config="lss-sodium-legacy.mixins.json"
+
+[[dependencies.lss]]
+    modId="neoforge"
+    type="required"
+    # LINE DATA: per-line NeoForge loader floor (round-3 review NIT — the MC dep
+    # above is templated from gradle.properties; this row is hand-edited per line)
+    versionRange="[21.1,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.lss]]
+    modId="minecraft"
+    type="required"
+    versionRange="[${minecraft_version}]"
+    ordering="NONE"
+    side="BOTH"
+
+# Sodium 0.8+ options page (sodium-options-page-generations-plan.md, NeoForge
+# amendment): sodium-neoforge's ConfigLoaderForge reads this property from every
+# mod and instantiates the named ConfigEntryPoint — the same key Fabric declares
+# as an entrypoint. Harmless when Sodium is absent or pre-0.8.
+[modproperties.lss]
+"sodium:config_api_user"="dev.vox.lss.config.LSSConfigMenu"

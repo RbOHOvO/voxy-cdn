@@ -1,0 +1,25 @@
+// Root project — no source code here.
+// Subprojects: common (pure Java), fabric (Fabric mod), paper (Paper plugin),
+// neoforge (NeoForge mod), sponge (SpongeVanilla plugin)
+
+// Convenience aggregate for the Voxy Server Side branded pair (XANTHA's publish flow):
+//   ./gradlew vssJars   ->  fabric/build/libs/voxy-server-side-fabric*.jar
+//                           paper/build/libs/voxy-server-side-paper*.jar
+//                           neoforge/build/libs/voxy-server-side-neoforge*.jar (stage N-4)
+//                           sponge/build/libs/voxy-server-side-sponge*.jar
+// Each platform's vssJar is a byte-copy rebrand of the LSS jar (wire-identical; see the
+// vssJar tasks in each platform's build.gradle). Version-stamped names: CI=true.
+tasks.register('vssJars') {
+    description = 'Builds the Voxy Server Side + vss-mctg jars (Fabric + Paper + NeoForge + Sponge + Velocity Bridge).'
+    group = 'build'
+    dependsOn ':fabric:vssJar', ':paper:vssJar', ':neoforge:vssJar', ':sponge:vssJar', ':velocity-bridge:check', ':velocity-bridge:shadowJar'
+}
+
+// Platform builds retain the pure-Java cases moved out of Fabric's test task.
+subprojects { subproject ->
+    if (subproject.name in ['fabric', 'paper', 'neoforge', 'sponge', 'velocity-bridge']) {
+        subproject.tasks.matching { it.name == 'check' }.configureEach {
+            dependsOn ':common:test'
+        }
+    }
+}

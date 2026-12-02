@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "package": "dev.vox.lss.mixin",
+  "plugin": "dev.vox.lss.mixin.LssNeoForgeMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "mixins": [
+    "AccessorServerChunkCache",
+    "AccessorSimpleRegionStorage",
+    "AccessorIOWorker",
+    "AccessorRegionFileStorage",
+    "AccessorRegionFile",
+    "AccessorConnection",
+    "AccessorServerCommonPacketListener",
+    "ChunkSaveDataHook",
+    "NeoForgeWorldGenPriorityMixin"
+  ],
+  "client": [
+    "IntegratedServerLanHook",
+    "AccessorClientPacketListener",
+    "AccessorScreenWidgets",
+    "AccessorLivingEntity",
+    "AccessorBiomeManager",
+    "SodiumDraftHook",
+    "FarPlaneHook",
+    "VoxyReconfigurationMixin"
+  ]
+}

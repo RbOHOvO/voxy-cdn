@@ -1,0 +1,357 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.144'
+    id 'com.gradleup.shadow' version '9.4.2'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = 'lod-server-support-neoforge'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)  // 1.21.x line
+
+// CI naming parity with the fabric module (release.yml feeds mod_version from the tag).
+def ciArchiveVersion = providers.environmentVariable('CI').map { it == 'true' }.getOrElse(false)
+        ? "${project.mod_version}+${project.minecraft_version}" : ''
+tasks.withType(AbstractArchiveTask).configureEach {
+    archiveVersion = ciArchiveVersion
+}
+
+repositories {
+    mavenCentral()
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = "Modrinth"
+                url = "https://api.modrinth.com/maven"
+            }
+        }
+        filter {
+            includeGroup "maven.modrinth"
+        }
+    }
+}
+
+configurations {
+    // SodiumNeoGoldenParityTest's input: the REAL sodium-neoforge artifact for the
+    // line's pinned Sodium version — the compile-only net.caffeinemc stubs must stay
+    // a descriptor subset of it (the fabric module gets this pin for free from its
+    // modCompileOnly real jar; the stubs need an explicit golden).
+    sodiumNeoGolden {
+        canBeConsumed = false
+        canBeResolved = true
+        transitive = false
+    }
+}
+
+// The mods{} block below folds common's source set into the dev-run mod.
+evaluationDependsOn(':common')
+
+// The gametest smoke subset (plan §5.2) lives in its own source set — like the
+// fabric module's, it exists only for the dev gametest run and never ships
+// (shadowJar packs sourceSets.main alone).
+sourceSets {
+    gametest {
+        // src/gametest/{java,resources} are this source set's DEFAULT dirs — do not
+        // redeclare them (a second srcDir of the same path duplicates every resource).
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+
+neoForge {
+    version = project.neoforge_version
+
+    // The fabric accesswidener's 2-line PalettedContainer widening, AT dialect.
+    accessTransformers = project.files('src/main/resources/META-INF/accesstransformer.cfg')
+
+    addModdingDependenciesTo(sourceSets.test) // Curios regression exercises real Minecraft NBT types.
+    addModdingDependenciesTo(sourceSets.gametest)
+
+    mods {
+        lss {
+            sourceSet sourceSets.main
+            // THIS LINE'S FML (4.x) does not surface plain-classpath libraries to
+            // the TRANSFORMER layer the mod constructs in — dev runs died at
+            // construction with NoClassDefFoundError: dev/vox/lss/common/Brand
+            // (unnoticed while the gametest smoke was a silent no-op). Fold the
+            // common module INTO the mod for dev runs, exactly what the shadowJar
+            // does for production. 26.2's FML resolves classpath classes into the
+            // game layer, hence no twin of this line on main.
+            sourceSet project(':common').sourceSets.main
+        }
+        lsstest {
+            sourceSet sourceSets.gametest
+        }
+    }
+
+    runs {
+        server {
+            server()
+            programArgument '--nogui'
+            // The gametest companion mod must not join plain server runs.
+            loadedMods = [mods.lss]
+        }
+        // N-3 client smokes: `-Plss.smoke.join=<host:port>` quick-plays into a server;
+        // `-Plss.smoke.consumer=true` arms the lsstest companion's logging LSSApi
+        // consumer (the plan §0.1 executable gate). Without the properties this is a
+        // plain dev client to the main menu.
+        client {
+            client()
+            if (findProperty('lss.smoke.join') != null) {
+                programArguments.addAll('--quickPlayMultiplayer', findProperty('lss.smoke.join').toString())
+            }
+            systemProperty 'lss.smoke.consumer', (findProperty('lss.smoke.consumer') ?: 'false').toString()
+        }
+        gameTestServer {
+            type = "gameTestServer"
+            // Filter to OUR tests — THIS LINE'S IDIOM (repaired 2026-08-21): MC 1.21.1's
+            // server Main has NO --tests option; the 26.2 argument carried in at the
+            // v0.11.0 stage-G cut made the whole run a SILENT NO-OP (joptsimple
+            // "tests is not a recognized option" -> server never started -> Gradle
+            // still exited 0 -> zero tests reported as PASS, locally AND in CI).
+            // On 1.21.1 NeoForge the filter is the enabled-namespaces property; the
+            // GameTestServer runs every registered test in the enabled namespaces and
+            // exits with the failed count.
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'lsstest'
+            // GameTestServer is not a DedicatedServer — the same activation gate the
+            // fabric gametest JVMs open (see fabric/build.gradle).
+            systemProperty 'lss.test.integratedServer', 'true'
+        }
+    }
+}
+
+// Stage N (neoforge-support-plan.md §1.1): the xplat shared source set — the same
+// loader-neutral sources the fabric module compiles. THIS compile is the enforcement
+// of xplat's loader purity and of the same-FQN twin contract.
+sourceSets {
+    main {
+        java {
+            srcDir '../xplat/src/main/java'
+        }
+    }
+}
+
+// Common is shaded. Both SQLite and Zstd live as opaque private resources inside common,
+// never exposed as FML/JPMS jarJar modules (ZstdRuntime auto-detects host/mod zstd-jni
+// such as Youer or zstdnet and automatically disables the bundled capsule).
+configurations {
+    shade
+}
+
+configurations.all {
+    resolutionStrategy {
+        // common declares slf4j 2.0.18; MC 26.2's dependency graph STRICTLY pins
+        // 2.0.17. Force MC's version (API-compatible) — the runtime provider is the
+        // game's own slf4j anyway (same posture as the fabric/paper modules).
+        force 'org.slf4j:slf4j-api:2.0.17'
+    }
+}
+
+dependencies {
+    // the -fabric artifact id swapped for -neoforge: same version, the loader variant
+    sodiumNeoGolden "maven.modrinth:sodium:${project.sodium_version.replace('-fabric', '-neoforge')}"
+    implementation project(':common')
+    shade project(':common')
+    // Both SQLite and Zstd come from common's opaque private capsules (with automatic
+    // external zstd-jni detection on hybrid servers like Youer or alongside zstdnet).
+    // This line folds unshaded common classes into the development mod above.
+    // Supply their parser only to dev runs; shipping jars carry the private,
+    // relocated copy from common's shadowJar and never this engine namespace.
+    additionalRuntimeClasspath 'org.snakeyaml:snakeyaml-engine:3.1.1'
+    additionalRuntimeClasspath 'org.tukaani:xz:1.10'
+
+    testImplementation platform('org.junit:junit-bom:5.11.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation 'io.netty:netty-all:4.1.97.Final'
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    gametestImplementation project(':common')
+}
+
+processResources {
+    def props = [mod_version    : project.mod_version,
+                 minecraft_version: project.minecraft_version,
+                 neoforge_version : project.neoforge_version]
+    inputs.properties props
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand props
+    }
+    // The mods-screen icon (logoFile in the TOML): derived from the fabric module's
+    // copy so git keeps a single source — the fabric/neoforge mod lists match.
+    from(rootProject.file('fabric/src/main/resources/assets/lss/icon.png')) {
+        into 'assets/lss'
+    }
+    // The options-page lang keys (sodium-options-page-generations-plan.md §3): the legacy
+    // Sodium page renders on NeoForge too (the 0.6.13 Voxy-fork client path), so the
+    // NeoForge jar needs the same lang files — derived from the fabric tree like the icon.
+    from(rootProject.file('fabric/src/main/resources/assets/lss/lang')) {
+        into 'assets/lss/lang'
+    }
+}
+
+// Native strip roots — NO flat native keep rows on this module: both SQLite
+// and Zstd live inside common's opaque private capsules, so a flat native under
+// any of these roots is a shade regression, and stripping it makes the regression
+// louder (sqlite_capsule / zstd_capsule and release_check forbid flat org/sqlite/**
+// and flat com/github/luben/** as well as flat natives).
+def storeNativeRoots = ['org/sqlite/native/', 'linux/', 'win/', 'darwin/', 'freebsd/', 'aix/']
+def storeNativeStrip = { el ->
+    def p = el.relativePath.pathString
+    storeNativeRoots.any { p.startsWith(it) }
+}
+
+shadowJar {
+    configurations = [project.configurations.shade]
+    archiveClassifier = ''
+    mergeServiceFiles()
+    // Dev-only packages never ship (release_check pins this on every jar family).
+    exclude 'dev/vox/lss/benchmark/**'
+    // The Sodium 0.8 config-API COMPILE-ONLY STUBS (LSSConfigMenu's javadoc):
+    // shipping them would collide with Sodium's own module at FML resolution.
+    // vssJar repackages this jar byte-preserving, so the exclude covers it too;
+    // release_check pins the absence.
+    exclude 'net/caffeinemc/**'
+    // MC's game layer bundles slf4j (26.2 strictly pins 2.0.17) — shipping common's
+    // transitive copy is dead weight at best, a provider-binding hazard at worst
+    // (N-2 review; the paper shadowJar's exact excludes).
+    exclude 'org/slf4j/**'
+    exclude 'META-INF/maven/org.slf4j/**'
+    exclude storeNativeStrip
+    // zstd-jni's BSD-2 notice must accompany the natives we redistribute (they ride
+    // inside common's private Zstd capsule, which carries no license file of its own).
+    from(rootProject.file("LICENSE")) {
+        rename { "${it}_lod-server-support-neoforge" }
+    }
+    from(rootProject.file("THIRD-PARTY-NOTICES"))
+}
+
+// Shadow-only module: the plain jar would sit in build/libs where CI's
+// lod-server-support-neoforge-*.jar globs (release assets, release_check) would
+// match it — disable it outright (dev runs use the classes dirs, not the jar).
+jar {
+    enabled = false
+}
+
+build.dependsOn shadowJar
+
+test {
+    useJUnitPlatform()
+    // The golden resolves LENIENT at execution (the fabric test-block discipline):
+    // offline boxes yield nothing and the parity test skips with an assumption; under
+    // CI=true it FAILS instead — a mistyped coordinate must not void the golden arm.
+    def neoGolden = configurations.sodiumNeoGolden.incoming.artifactView { lenient = true }.files
+    inputs.property "sodium_version", project.sodium_version
+    inputs.files(neoGolden).optional()
+    doFirst {
+        systemProperty 'lss.sodiumNeoGoldenJar', neoGolden.find { it.name.endsWith('.jar') }?.absolutePath ?: ''
+        systemProperty 'lss.sodiumNeoGoldenExpected', 'true'
+    }
+}
+
+// ---- Voxy Server Side (VSS) branded variant (N-4; plan §0.5) --------------------------
+// The fabric vssJar's TOML sibling: a byte-preserving repackage of the shadowJar that
+// rewrites ONLY display surfaces — neoforge.mods.toml branding fields + the
+// lss-brand.properties display values. Mod id `lss`, packages, channels and every class
+// byte are untouched, so the VSS jar stays wire-identical to the LSS jar
+// (release_check's check_wire_identity_neoforge pins a sha256 digest over every class
+// entry's bytes, and check_vss_pair_neoforge pins the TOML rewrite line-for-line).
+// XANTHA publishes manually via the root `vssJars` aggregate; release.yml never touches VSS.
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+tasks.register('vssJar') {
+    description = 'Repackages the LSS NeoForge jar under the Voxy Server Side branding.'
+    dependsOn 'shadowJar'
+    def srcJar = tasks.named('shadowJar').flatMap { it.archiveFile }
+    def iconFile = rootProject.file('branding/vss/icon.png')
+    def outName = providers.environmentVariable('CI').map { it == 'true' }.getOrElse(false)
+            ? "voxy-server-side-neoforge-${project.mod_version}+${project.minecraft_version}.jar"
+            : 'voxy-server-side-neoforge.jar'
+    def outFile = layout.buildDirectory.file("libs/${outName}")
+    inputs.file(srcJar)
+    inputs.file(iconFile)
+    outputs.file(outFile)
+    doLast {
+        def src = srcJar.get().asFile
+        def out = outFile.get().asFile
+        out.parentFile.mkdirs()
+        def zf = new ZipFile(src)
+        try {
+            new ZipOutputStream(new FileOutputStream(out)).withCloseable { zos ->
+                def entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    def e = entries.nextElement()
+                    if (e.name == 'META-INF/neoforge.mods.toml') {
+                        // Line-based TOML rewrite (the plugin.yml precedent): branding
+                        // fields only; modId + dependency blocks untouched.
+                        def text = zf.getInputStream(e).getText('UTF-8')
+                                .replaceFirst(/(?m)^displayName=.*$/,
+                                        'displayName="Voxy Server Side"')
+                                .replaceFirst(/(?m)^authors=.*$/, 'authors="Xantha, VoX"')
+                                .replaceFirst(/(?m)^logoFile=.*$/,
+                                        'logoFile="assets/lss/icon-vss.png"')
+                                .replaceFirst(/(?m)^issueTrackerURL=.*$/,
+                                        'issueTrackerURL="https://modrinth.com/plugin/voxy-server-side"')
+                                .replaceFirst(/(?m)^description=.*$/,
+                                        "description='''Render distant Voxy LODs on servers. Server-side works with any LSS/VSS client; the client half needs a community Voxy build for NeoForge.'''")
+                        zos.putNextEntry(new ZipEntry(e.name))
+                        zos.write(text.getBytes('UTF-8'))
+                        zos.closeEntry()
+                    } else if (e.name == 'lss-brand.properties') {
+                        def props = 'shortName=VSS\ndisplayName=Voxy Server Side\nclientCommand=vss\nserverCommand=vsslod\nalsoClientCommand=lss\n'
+                        zos.putNextEntry(new ZipEntry('lss-brand.properties'))
+                        zos.write(props.getBytes('UTF-8'))
+                        zos.closeEntry()
+                    } else if (e.name.startsWith('assets/lss/lang/') && e.name.endsWith('.json')) {
+                        // Display-string rebrand in EVERY lang file's VALUES only (keys stay
+                        // lss.* — addressed by the untouched mod id) — the fabric vssJar's
+                        // loop, ported when the NeoForge jar gained the lang files for the
+                        // legacy Sodium page (sodium-options-page-generations-plan.md §3;
+                        // release_check's lang-value pin covers this pair too).
+                        def lang = new groovy.json.JsonSlurper().parse(zf.getInputStream(e))
+                        def rebranded = lang.collectEntries { k, v ->
+                            [k, v.toString()
+                                    .replace('LOD Server Support', 'Voxy Server Side')
+                                    // Word-boundary: never corrupt 'LSS' inside a longer
+                                    // token (review-wave V-M2); Java's ASCII \b is CJK-safe
+                                    // for the zh locales.
+                                    .replaceAll(/\bLSS\b/, 'VSS')]
+                        }
+                        byte[] lb = groovy.json.JsonOutput.prettyPrint(
+                                groovy.json.JsonOutput.toJson(rebranded)).getBytes('UTF-8')
+                        zos.putNextEntry(new ZipEntry(e.name))
+                        zos.write(lb)
+                        zos.closeEntry()
+                    } else {
+                        def ne = new ZipEntry(e.name)
+                        ne.method = e.method
+                        if (e.method == ZipEntry.STORED) {
+                            ne.size = e.size
+                            ne.compressedSize = e.compressedSize
+                            ne.crc = e.crc
+                        }
+                        zos.putNextEntry(ne)
+                        zf.getInputStream(e).withCloseable { is -> zos << is }
+                        zos.closeEntry()
+                    }
+                }
+                // The dedicated VSS icon rides as a NEW entry beside the LSS icon
+                // (the rewritten logoFile above points at it) — the fabric vssJar's
+                // exact pattern; nothing else in the jar changes.
+                zos.putNextEntry(new ZipEntry('assets/lss/icon-vss.png'))
+                zos.write(iconFile.bytes)
+                zos.closeEntry()
+            }
+        } finally {
+            zf.close()
+        }
+    }
+}
+
+tasks.named('build') { dependsOn 'vssJar' }

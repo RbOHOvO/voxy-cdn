@@ -1,0 +1,11 @@
+{
+  "required": false,
+  "package": "dev.vox.lss.mixin.sodium",
+  "compatibilityLevel": "JAVA_21",
+  "injectors": {
+    "defaultRequire": 0
+  },
+  "client": [
+    "SodiumLegacyOptionsHook"
+  ]
+}

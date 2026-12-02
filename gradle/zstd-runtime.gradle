@@ -1,0 +1,86 @@
+// Zstd-jni is packaged as an opaque private capsule resource (mirroring sqlite-runtime.gradle),
+// never exposed as a JPMS/FML jarJar module or flat host dependency. At runtime ZstdRuntime
+// auto-detects any host/mod-supplied com.github.luben.zstd (e.g. Youer, zstdnet) and automatically
+// disables this bundled capsule unless explicitly overridden via zstd_provider.
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+def pins = new Properties()
+rootProject.file('gradle/zstd-runtime.properties').withInputStream { pins.load(it) }
+
+configurations {
+    privateZstd { canBeConsumed = false; transitive = false }
+}
+sourceSets {
+    zstdBridge { java.srcDir 'src/zstdBridge/java' }
+}
+dependencies {
+    privateZstd "com.github.luben:zstd-jni:${pins.version}"
+    zstdBridgeCompileOnly "com.github.luben:zstd-jni:${pins.version}"
+}
+
+def zstdCapsuleDir = layout.buildDirectory.dir('generated/zstd-runtime')
+def zstdResourcePrefix = 'dev/vox/lss/internal/zstd'
+def zstdNativeRoots = ['linux/', 'win/', 'darwin/', 'freebsd/', 'aix/']
+def zstdNativeKeep = [
+    'linux/amd64/', 'linux/aarch64/',
+    'win/amd64/', 'win/aarch64/',
+    'darwin/x86_64/', 'darwin/aarch64/',
+]
+
+tasks.register('generateZstdRuntime') {
+    dependsOn tasks.named('compileZstdBridgeJava')
+    inputs.files(configurations.privateZstd, sourceSets.zstdBridge.output.classesDirs)
+    inputs.file(rootProject.file('gradle/zstd-runtime.properties'))
+    outputs.dir(zstdCapsuleDir)
+    doLast {
+        def hash = { byte[] bytes -> MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+        def stock = configurations.privateZstd.singleFile
+        if (hash(stock.bytes) != pins.stockSha256) {
+            throw new GradleException("Zstd upstream digest mismatch: got ${hash(stock.bytes)}")
+        }
+        def out = zstdCapsuleDir.get().dir(zstdResourcePrefix).asFile
+        out.mkdirs()
+        def capsule = new File(out, 'zstd-jni.jar.bin')
+        new ZipFile(stock).withCloseable { zip ->
+            new ZipOutputStream(new FileOutputStream(capsule)).withCloseable { dest ->
+                zip.entries().toList().sort { it.name }.each { entry ->
+                    if (entry.directory) return
+                    if (zstdNativeRoots.any { entry.name.startsWith(it) }
+                            && !zstdNativeKeep.any { entry.name.startsWith(it) }) {
+                        return
+                    }
+                    def e = new ZipEntry(entry.name)
+                    e.setTimeLocal(java.time.LocalDateTime.of(1980, 1, 1, 0, 0, 2))
+                    dest.putNextEntry(e)
+                    zip.getInputStream(entry).withCloseable { dest << it }
+                    dest.closeEntry()
+                }
+            }
+        }
+        def digest = hash(capsule.bytes)
+        if (digest != pins.capsuleSha256) {
+            throw new GradleException("Zstd capsule digest mismatch: ${digest}")
+        }
+        def bridgeName = 'dev/vox/lss/zstd/PrivateZstdBridge.class'
+        def bridge = sourceSets.zstdBridge.output.classesDirs.files
+                .collect { new File(it, bridgeName) }
+                .find { it.isFile() }
+        if (bridge == null) {
+            throw new GradleException("Missing compiled PrivateZstdBridge.class")
+        }
+        new File(out, 'bridge.class.bin').bytes = bridge.bytes
+        new File(out, 'zstd-runtime.properties').text =
+                "version=${pins.version}\nstockSha256=${pins.stockSha256}\nsize=${capsule.length()}\nsha256=${digest}\nbridgeSha256=${hash(bridge.bytes)}\n"
+    }
+}
+
+sourceSets.main.resources.srcDir(zstdCapsuleDir)
+tasks.named('processResources') { dependsOn tasks.named('generateZstdRuntime') }
+tasks.named('test') {
+    doFirst {
+        systemProperty 'lss.test.ambientZstd', configurations.privateZstd.singleFile.absolutePath
+    }
+}

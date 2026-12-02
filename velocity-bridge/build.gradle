@@ -1,0 +1,64 @@
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow' version '9.4.2'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'PaperMC'
+        url = 'https://repo.papermc.io/repository/maven-public/'
+    }
+}
+
+dependencies {
+    implementation project(':common')
+
+    compileOnly 'com.velocitypowered:velocity-api:3.4.0-SNAPSHOT'
+    annotationProcessor 'com.velocitypowered:velocity-api:3.4.0-SNAPSHOT'
+    compileOnly 'io.netty:netty-all:4.1.115.Final'
+    compileOnly 'com.google.code.gson:gson:2.13.2'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation 'com.velocitypowered:velocity-api:3.4.0-SNAPSHOT'
+    testImplementation 'io.netty:netty-all:4.1.115.Final'
+    testImplementation 'com.google.code.gson:gson:2.13.2'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+}
+
+test {
+    useJUnitPlatform()
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+shadowJar {
+    archiveBaseName = 'vss-mctg-velocity-bridge'
+    archiveClassifier = ''
+    archiveVersion = project.mod_version
+    configurations = [project.configurations.runtimeClasspath]
+    from(rootProject.file('LICENSE'))
+    from(rootProject.file('THIRD-PARTY-NOTICES'))
+    exclude 'org/slf4j/**'
+    exclude 'META-INF/maven/org.slf4j/**'
+    exclude 'dev/vox/lss/internal/jdbc/**'
+    exclude 'dev/vox/lss/common/dh/**'
+    exclude 'dev/vox/lss/internal/xz/**'
+    exclude 'META-INF/versions/*/dev/vox/lss/internal/xz/**'
+    exclude 'META-INF/licenses/xz-java-0BSD.txt'
+    exclude 'module-info.class', 'META-INF/versions/**/module-info.class'
+    exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA'
+}
+
+tasks.named('build') {
+    dependsOn tasks.named('shadowJar')
+}

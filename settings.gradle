@@ -1,0 +1,29 @@
+pluginManagement {
+    repositories {
+        maven {
+            name = 'Fabric'
+            url = 'https://maven.fabricmc.net/'
+        }
+        maven {
+            name = 'Sponge'
+            url = 'https://repo.spongepowered.org/repository/maven-public/'
+        }
+        maven {
+            name = 'PaperMC'
+            url = 'https://repo.papermc.io/repository/maven-public/'
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+    // The Sponge module's VanillaGradle version is LINE DATA (gradle.properties): 0.3.x
+    // requires Gradle to RUN on Java 25, so the Java-21 lines pin 0.2.x
+    // (sponge-support-plan.md §1.1/§4). Resolved here so sponge/build.gradle stays
+    // byte-identical across the six lines.
+    plugins {
+        id 'org.spongepowered.gradle.vanilla' version providers.gradleProperty('vanillagradle_version').get()
+    }
+}
+
+rootProject.name = 'voxy-cdn'
+
+include ':common', ':fabric', ':paper', ':neoforge', ':sponge', ':velocity-bridge'
